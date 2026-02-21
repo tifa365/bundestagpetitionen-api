@@ -1,0 +1,1578 @@
+openapi: 3.1.0
+info:
+  title: Bundestag ePetitionen API
+  description: |
+    Unofficial OpenAPI documentation of the German Bundestag ePetitions platform
+    (epetitionen.bundestag.de).
+
+    This is a scraping-style HTML API — all responses return HTML fragments (for AJAX
+    endpoints) or full HTML pages (for detail pages). There is no official JSON API.
+
+    ## Session & Cookies
+
+    **Fuzzing confirmed:** AJAX fragment endpoints work **without cookies or session**.
+    The `JSESSIONID`, `renderid`, and `SERVERID` cookies are set on first page visit
+    but are **not required** for read-only fragment/card/table endpoints.
+
+    However, the **advanced search** (`/epet/suchergebnis.html`) requires a session
+    because filter state is stored server-side.
+
+    ## URL Encoding: The `$$$` Separator
+
+    The `$$$` literal in URL paths is part of the Condat CMS URL scheme.
+
+    **Fuzzing confirmed:**
+    - `$$$` (literal) and `%24%24%24` (percent-encoded) both work identically
+    - `$$` (double), `$` (single), and no separator all return an **error page** (200 + "Die angefragte URL ist ungültig")
+    - **Clients must use exactly three `$` signs** (literal or percent-encoded)
+
+    ## Dot-Separated Path Parameters
+
+    Parameters are encoded as dot-separated `key.value` pairs inside a URL path segment.
+
+    **Fuzzing confirmed:**
+    - **Key order does not matter** — reordering keys returns identical results
+    - **Duplicate keys:** last value wins (e.g. `page.0.page.1` → page 1)
+    - **Unknown keys** (e.g. `foo.bar`): cause an error page ("Die angefragte URL ist ungültig")
+    - **Missing `status`:** returns whitespace-only empty body (~17-20 bytes)
+    - **Missing `batchsize`:** server defaults to 10 results
+    - **Missing `page`:** server defaults to page 0
+    - **`ssi` parameter:** has no observable effect on output — omitting it or setting `ssi.false` returns identical results
+    - **Empty value** (e.g. `page..`): treated as page 0 (no error)
+    - **Dangling key** (odd token count, e.g. `page.0.batchsize`): batchsize defaults to 10
+    - **Leading zeros:** `page.01` = `page.1` (parsed as integer)
+    - **Non-numeric values:** `page.abc` → error page
+    - **Negative values:** `page.-1` → error page
+    - **Out-of-range page:** `page.999999` → whitespace-only empty body (~20 bytes)
+
+    ## Text Search Encoding
+
+    The `text` parameter value in dot-separated params must be **percent-encoded UTF-8**:
+    - Raw UTF-8 bytes in the URL path (e.g. `text.Straßenbahn`) → **400 Bad Request** from the reverse proxy
+    - Percent-encoded UTF-8 (e.g. `text.Stra%C3%9Fenbahn`) → works, returns results
+    - **Dots in search terms** are parsed as parameter separators — `text.a.b` is parsed as
+      `text=a`, `b=<next token>`. Even `%2E` is decoded before splitting.
+      **There is no way to search for a literal dot.**
+    - **Slashes** (`%2F`) in search terms → **404 Not Found**
+    - **Spaces:** both `%20` and `+` work
+    - **Emoji** and non-Latin characters: return whitespace-only response (no results, no error)
+
+    ## Batchsize Constraints
+
+    **Fuzzing confirmed:** the server enforces a strict whitelist of allowed batchsize values.
+    Any value outside the whitelist returns an error page.
+
+    **Allowed values for card endpoints:** `4`, `8`, `10`, `12`
+    **Allowed values for table endpoints:** `4`, `8`, `10`, `12`
+
+    (The JS client uses: cards=4/8/12 depending on viewport, table=10)
+
+    ## Headers
+
+    **Fuzzing confirmed:**
+    - `X-Requested-With: XMLHttpRequest` is **not required** — identical results without it
+    - `Accept` header has **no effect** on response format
+    - The server always returns `Content-Type: text/html; charset=utf-8` for HTML endpoints
+    - The JSON endpoint returns `Content-Type: text/html; charset=iso-8859-1` (lies about type)
+
+    ## Error Behavior
+
+    The server returns **200 OK** for most errors, not 4xx/5xx:
+    - Invalid params → 200 + error HTML page ("Die angefragte URL ist ungültig")
+    - Invalid petition ID in PDF → 200 + empty body (0 bytes, no Content-Type)
+    - Nonexistent petition detail → **500** + full error HTML page
+    - Raw UTF-8 in URL path → **400** from reverse proxy
+    - `%2F` (slash) in search text → **404** + full error HTML page
+  version: 1.1.0
+  contact:
+    name: Deutscher Bundestag - Petitionsausschuss
+    url: https://epetitionen.bundestag.de
+
+servers:
+  - url: https://epetitionen.bundestag.de
+    description: Production
+
+paths:
+  /epet/petuebersicht/mz.nc.content.teaser-petitionen-cards.$$$.{params}.html:
+    get:
+      operationId: listPetitionsCards
+      summary: List petitions in co-signing period as card view (status=2, HTML fragment)
+      description: |
+        Returns an HTML fragment containing petition cards for petitions currently open
+        for co-signing (Petitionen in der Mitzeichnungsfrist).
+
+        See `DotSeparatedParams` schema for parameter encoding details.
+      tags:
+        - Petition Listing
+      parameters:
+        - $ref: '#/components/parameters/DotParams'
+        - $ref: '#/components/parameters/XRequestedWith'
+        - $ref: '#/components/parameters/AcceptHtml'
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlFragment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /epet/petuebersicht/mz.nc.content.teaser-petitionen-table.$$$.{params}.html:
+    get:
+      operationId: listPetitionsTable
+      summary: List petitions in co-signing period as table view (status=2, HTML fragment)
+      description: |
+        Returns an HTML table fragment for petitions currently open for co-signing.
+        Table columns: Mitzeichnungsfrist (deadline), Titel, Id-Nr., Mitzeichnungen, Forum.
+      tags:
+        - Petition Listing
+      parameters:
+        - $ref: '#/components/parameters/DotParams'
+        - $ref: '#/components/parameters/XRequestedWith'
+        - $ref: '#/components/parameters/AcceptHtml'
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlFragment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /epet/petuebersicht/mz.nc.pruefung.content.teaser-petitionen-cards.$$$.{params}.html:
+    get:
+      operationId: listPetitionsInReviewCards
+      summary: List petitions in review as card view (status=3, HTML fragment)
+      description: |
+        Returns petition cards for petitions currently under review (Petitionen in der Prüfung).
+        Uses `status.3` in params.
+      tags:
+        - Petition Listing
+      parameters:
+        - $ref: '#/components/parameters/DotParams'
+        - $ref: '#/components/parameters/XRequestedWith'
+        - $ref: '#/components/parameters/AcceptHtml'
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlFragment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /epet/petuebersicht/mz.nc.pruefung.content.teaser-petitionen-table.$$$.{params}.html:
+    get:
+      operationId: listPetitionsInReviewTable
+      summary: List petitions in review as table view (status=3, HTML fragment)
+      tags:
+        - Petition Listing
+      parameters:
+        - $ref: '#/components/parameters/DotParams'
+        - $ref: '#/components/parameters/XRequestedWith'
+        - $ref: '#/components/parameters/AcceptHtml'
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlFragment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /epet/petuebersicht/mz.nc.abgeschlossen.content.teaser-petitionen-cards.$$$.{params}.html:
+    get:
+      operationId: listPetitionsCompletedCards
+      summary: List completed petitions as card view (status=4, HTML fragment)
+      description: |
+        Returns petition cards for completed petitions (Abgeschlossene Petitionen).
+        Uses `status.4` in params. Supports additional sort values: `abg_d`, `votum_d`.
+      tags:
+        - Petition Listing
+      parameters:
+        - $ref: '#/components/parameters/DotParams'
+        - $ref: '#/components/parameters/XRequestedWith'
+        - $ref: '#/components/parameters/AcceptHtml'
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlFragment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /epet/petuebersicht/mz.nc.abgeschlossen.content.teaser-petitionen-table.$$$.{params}.html:
+    get:
+      operationId: listPetitionsCompletedTable
+      summary: List completed petitions as table view (status=4, HTML fragment)
+      tags:
+        - Petition Listing
+      parameters:
+        - $ref: '#/components/parameters/DotParams'
+        - $ref: '#/components/parameters/XRequestedWith'
+        - $ref: '#/components/parameters/AcceptHtml'
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlFragment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /epet/petuebersicht/suche.content.teaser-petitionen-cards.$$$.{params}.html:
+    get:
+      operationId: searchPetitionsCards
+      summary: Search petitions (card view, status=2 "in Mitzeichnung")
+      description: |
+        Search petitions by keyword using the `text` parameter in the dot-separated params.
+        Returns card view HTML fragments for matching petitions currently open for co-signing.
+
+        **Text encoding:** The search term must be percent-encoded UTF-8. Dots in the search
+        term are impossible (they split the parameter). Slashes cause 404.
+      tags:
+        - Petition Search
+      parameters:
+        - $ref: '#/components/parameters/DotParams'
+        - $ref: '#/components/parameters/XRequestedWith'
+        - $ref: '#/components/parameters/AcceptHtml'
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlFragment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /epet/petuebersicht/suche.pruefung.content.teaser-petitionen-cards.$$$.{params}.html:
+    get:
+      operationId: searchPetitionsInReviewCards
+      summary: Search petitions in review (card view, status=3 "in Prüfung")
+      tags:
+        - Petition Search
+      parameters:
+        - $ref: '#/components/parameters/DotParams'
+        - $ref: '#/components/parameters/XRequestedWith'
+        - $ref: '#/components/parameters/AcceptHtml'
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlFragment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /epet/petuebersicht/suche.form.html:
+    post:
+      operationId: searchPetitionsQuickForm
+      summary: Submit quick search form (header search bar)
+      description: |
+        Quick search form from the site header. Redirects to search results page.
+      tags:
+        - Petition Search
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                _charset_:
+                  type: string
+                  default: UTF-8
+                schlagwort:
+                  type: string
+                  description: Fixed value, always `schlagwort`
+                  default: schlagwort
+                suchbegriff:
+                  type: string
+                  description: The search term
+                  example: Frauen
+              required:
+                - suchbegriff
+      responses:
+        '200':
+          description: |
+            Full HTML search results page (when server renders inline instead of redirecting).
+          content:
+            text/html:
+              schema:
+                type: string
+        '302':
+          description: Redirect to search results page
+
+  /epet/detailsuche.html:
+    post:
+      operationId: advancedSearch
+      summary: Submit advanced search with filters (Detailsuche)
+      description: |
+        Advanced search form supporting filtering by date ranges, signature counts,
+        forum post counts, petition status, quorum status, and vote type (Votum).
+        Redirects (302) to `/epet/suchergebnis.html` with all parameters as query string.
+
+        **Note:** The `submit` parameter is sent by the browser but may not be strictly
+        required by the server. It is included here for accuracy.
+      tags:
+        - Petition Search
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                _charset_:
+                  type: string
+                  default: UTF-8
+                suchbegriff:
+                  type: string
+                  description: Search keyword (searches all text fields by default)
+                  example: Frauen
+                idnr:
+                  type: string
+                  enum: ['1']
+                  description: Set to `1` to restrict search to petition ID numbers only
+                petTitelOrText:
+                  type: string
+                  enum: ['1']
+                  description: Set to `1` to restrict search to petition title or text only
+                suchbegriffforum:
+                  type: string
+                  enum: ['1']
+                  description: Set to `1` to restrict search to forum posts only
+                suchbegriffrubriken:
+                  type: string
+                  enum: ['1']
+                  description: Set to `1` to restrict search to "Service u. Information" section
+                erstelldatumvonm:
+                  type: string
+                  description: Forum post date range start month (01-12, or "MM" for unset)
+                  example: '01'
+                erstelldatumvonj:
+                  type: string
+                  description: Forum post date range start year (2020-2026, or "JJ" for unset)
+                  example: '2024'
+                erstelldatumbism:
+                  type: string
+                  description: Forum post date range end month
+                  example: '12'
+                erstelldatumbisj:
+                  type: string
+                  description: Forum post date range end year
+                  example: '2025'
+                filter:
+                  type: string
+                  description: Petition status filter
+                  enum:
+                    - alle
+                    - in_der_Mitzeichnung
+                    - in_der_Pruefung
+                    - abgeschlossen
+                  default: alle
+                weitererstelldatumvonm:
+                  type: string
+                  description: Petition creation date range start month (01-12)
+                  example: '01'
+                weitererstelldatumvonj:
+                  type: string
+                  description: Petition creation date range start year (2020-2026)
+                  example: '2024'
+                weitererstelldatumbism:
+                  type: string
+                  description: Petition creation date range end month
+                  example: '12'
+                weitererstelldatumbisj:
+                  type: string
+                  description: Petition creation date range end year
+                  example: '2025'
+                anzmitzeichnervon:
+                  type: string
+                  description: Minimum number of co-signatures
+                  example: '100'
+                anzmitzeichnerbis:
+                  type: string
+                  description: Maximum number of co-signatures
+                  example: '50000'
+                anzforenbeitraegevon:
+                  type: string
+                  description: Minimum number of forum posts
+                  example: '10'
+                anzforenbeitraegebis:
+                  type: string
+                  description: Maximum number of forum posts
+                  example: '500'
+                quorumerreicht:
+                  type: string
+                  description: Filter by whether the 30,000 signature quorum was reached
+                  enum: [egal, ja, nein]
+                  default: egal
+                va1:
+                  type: string
+                  enum: ['a1']
+                  description: 'Votum A1: Bundesregierung zur Berücksichtigung überweisen (only for filter=abgeschlossen)'
+                va2a:
+                  type: string
+                  enum: ['a2a']
+                  description: 'Votum A2a: Bundesregierung zur Erwägung überweisen'
+                va2b:
+                  type: string
+                  enum: ['a2b']
+                  description: 'Votum A2b: Bundesregierung als Material überweisen'
+                va2c:
+                  type: string
+                  enum: ['a2c']
+                  description: 'Votum A2c: Bundesregierung überweisen'
+                va3:
+                  type: string
+                  enum: ['a3']
+                  description: 'Votum A3: Fraktionen des Bundestages zur Kenntnis geben'
+                va4:
+                  type: string
+                  enum: ['a4']
+                  description: 'Votum A4: Europäischem Parlament zuleiten'
+                va5:
+                  type: string
+                  enum: ['a5']
+                  description: 'Votum A5: Landesvolksvertretung zuleiten'
+                va9:
+                  type: string
+                  enum: ['a9']
+                  description: 'Votum A9: Petitionsverfahren abschließen'
+                va9a:
+                  type: string
+                  enum: ['a9a']
+                  description: 'Votum A9a: Abschließen, Anliegen entsprochen'
+                va9b:
+                  type: string
+                  enum: ['a9b']
+                  description: 'Votum A9b: Abschließen, Anliegen nicht entsprochen'
+                submit:
+                  type: string
+                  default: Suche starten
+      responses:
+        '200':
+          description: |
+            Full HTML search results page (when server renders inline instead of redirecting).
+          content:
+            text/html:
+              schema:
+                type: string
+        '302':
+          description: |
+            Redirects to `/epet/suchergebnis.html` with all filter parameters as query string.
+    get:
+      operationId: getAdvancedSearchPage
+      summary: Advanced search form page (full HTML)
+      description: |
+        The Detailsuche page with the full search form. See the POST variant for
+        the form submission endpoint.
+      tags:
+        - Pages
+      responses:
+        '200':
+          description: Full HTML page with advanced search form
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /epet/suchergebnis.html:
+    get:
+      operationId: getSearchResults
+      summary: Search results page (full HTML, requires session)
+      description: |
+        Displays search results from the advanced search. Parameters come from the
+        302 redirect of `/epet/detailsuche.html`. The page loads results via AJAX
+        from `/epet/suchergebnis.content.teaser-table.$$$.{params}.html`.
+
+        Results are split into tabs: Petitionen, Forenbeiträge, Bereich Service u. Information.
+
+        **Requires a session** — filter state is stored server-side from the POST to detailsuche.
+      tags:
+        - Petition Search
+      parameters:
+        - name: suchbegriff
+          in: query
+          schema:
+            type: string
+          description: Search keyword
+        - name: filter
+          in: query
+          schema:
+            type: string
+            enum: [alle, in_der_Mitzeichnung, in_der_Pruefung, abgeschlossen]
+        - name: weitererstelldatumvonm
+          in: query
+          schema:
+            type: string
+          description: Petition creation date start month (MM)
+        - name: weitererstelldatumvonj
+          in: query
+          schema:
+            type: string
+          description: Petition creation date start year (YYYY)
+        - name: weitererstelldatumbism
+          in: query
+          schema:
+            type: string
+          description: Petition creation date end month
+        - name: weitererstelldatumbisj
+          in: query
+          schema:
+            type: string
+          description: Petition creation date end year
+        - name: anzmitzeichnervon
+          in: query
+          schema:
+            type: string
+          description: Minimum co-signature count
+        - name: anzmitzeichnerbis
+          in: query
+          schema:
+            type: string
+          description: Maximum co-signature count
+        - name: anzforenbeitraegevon
+          in: query
+          schema:
+            type: string
+          description: Minimum forum post count
+        - name: anzforenbeitraegebis
+          in: query
+          schema:
+            type: string
+          description: Maximum forum post count
+        - name: quorumerreicht
+          in: query
+          schema:
+            type: string
+            enum: [egal, ja, nein]
+        - name: submit
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Full HTML search results page with tabbed results
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /epet/suchergebnis/forum.html:
+    get:
+      operationId: getSearchResultsForum
+      summary: Search results - forum posts tab (full HTML, requires session)
+      description: |
+        Displays the "Forenbeiträge" (forum posts) tab of search results.
+        Loads results via AJAX from `/epet/suchergebnis/forum.content.teaser-table.$$$.{params}.html`.
+      tags:
+        - Petition Search
+      responses:
+        '200':
+          description: Full HTML search results page (forum tab active)
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /epet/suchergebnis/rubriken.html:
+    get:
+      operationId: getSearchResultsRubriken
+      summary: Search results - service & info tab (full HTML, requires session)
+      description: |
+        Displays the "Bereich Service u. Information" tab of search results.
+        Loads results via AJAX from `/epet/suchergebnis/rubriken.content.teaser-table.$$$.{params}.html`.
+      tags:
+        - Petition Search
+      responses:
+        '200':
+          description: Full HTML search results page (service tab active)
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /epet/suchergebnis.content.teaser-table.$$$.{params}.html:
+    get:
+      operationId: getSearchResultsTable
+      summary: Search results table (AJAX HTML fragment, requires session)
+      description: |
+        Returns an HTML table fragment with search results. Called via AJAX from
+        the search results page. Each row contains: petition ID + title (linked),
+        Erstellungsdatum, Mitzeichnungsfrist, Anzahl Mitzeichner, Anzahl Beiträge, Status.
+
+        **Requires a session** — search state is stored server-side.
+        Must first visit `/epet/suchergebnis.html` with appropriate query parameters.
+      tags:
+        - Petition Search
+      parameters:
+        - name: params
+          in: path
+          required: true
+          description: |
+            Dot-separated parameter string. Only supports `sort`, `batchsize`, `page`.
+
+            Example: `batchsize.10.page.0`
+
+            **Sort values for search results** (different from listing endpoints):
+
+            | Value       | Description |
+            |-------------|-------------|
+            | `pet_d`     | By petition (descending) |
+            | `pet_u`     | By petition (ascending) |
+            | `pdetail_d` | By petition detail (descending) |
+            | `pdetail_u` | By petition detail (ascending) |
+          schema:
+            type: string
+            example: batchsize.10.page.0
+        - $ref: '#/components/parameters/XRequestedWith'
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlFragment'
+
+  /epet/suchergebnis/forum.content.teaser-table.$$$.{params}.html:
+    get:
+      operationId: getSearchResultsForumTable
+      summary: Search results - forum posts table (AJAX HTML fragment, requires session)
+      description: |
+        Returns an HTML table fragment with forum post search results.
+        Columns: Petition (title + link), Status, Zu den Beiträgen (link to forum posts).
+      tags:
+        - Petition Search
+      parameters:
+        - name: params
+          in: path
+          required: true
+          description: 'Dot-separated params: `sort`, `batchsize`, `page`'
+          schema:
+            type: string
+            example: batchsize.10.page.0
+        - $ref: '#/components/parameters/XRequestedWith'
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlFragment'
+
+  /epet/suchergebnis/rubriken.content.teaser-table.$$$.{params}.html:
+    get:
+      operationId: getSearchResultsRubrikenTable
+      summary: Search results - service & info table (AJAX HTML fragment, requires session)
+      tags:
+        - Petition Search
+      parameters:
+        - name: params
+          in: path
+          required: true
+          description: 'Dot-separated params: `sort`, `batchsize`, `page`'
+          schema:
+            type: string
+            example: batchsize.10.page.0
+        - $ref: '#/components/parameters/XRequestedWith'
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlFragment'
+
+  /epet/suchergebnis/forumbeitraege.$$$.petid.{petId}.html:
+    get:
+      operationId: getSearchResultsForumDetail
+      summary: Forum posts for a specific petition in search results (requires session)
+      description: |
+        Shows matching forum posts for a specific petition, linked from the forum search
+        results tab. Returns full HTML page.
+      tags:
+        - Petition Search
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: Petition ID number
+          example: 115574
+      responses:
+        '200':
+          description: Full HTML page with forum posts for the petition
+          content:
+            text/html:
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /petitionen/{year}/{month}/{day}/Petition_{id}.nc.html:
+    get:
+      operationId: getPetitionDetail
+      summary: Get petition detail page (full HTML)
+      description: |
+        Returns the full HTML page for a specific petition, including:
+        - Petition text and reasoning (Begründung)
+        - Category/topic label
+        - Sidebar metadata: Id-Nr., Hauptpetent, Status, Erstellungsdatum, Mitzeichnungsfrist
+        - Co-signature count and progress chart
+        - Forum discussion section
+        - Share buttons, RSS subscription links
+
+        **Error behavior:** Returns **500** with a full HTML error page for nonexistent
+        petitions or invalid date paths. The date in the URL path must match the petition's
+        actual creation date — you cannot use an arbitrary date with a valid ID.
+      tags:
+        - Petition Detail
+      parameters:
+        - $ref: '#/components/parameters/PetitionYear'
+        - $ref: '#/components/parameters/PetitionMonth'
+        - $ref: '#/components/parameters/PetitionDay'
+        - $ref: '#/components/parameters/PetitionId'
+      responses:
+        '200':
+          description: Full HTML page with petition details
+          content:
+            text/html:
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /content/petitionen/{year}/{month}/{day}/Petition_{id}.nc.html:
+    get:
+      operationId: getPetitionDetailAlt
+      summary: Get petition detail page (alternate /content/ path)
+      description: |
+        Alternate URL for petition detail pages. Serves the same content as
+        `/petitionen/{year}/{month}/{day}/Petition_{id}.nc.html`.
+
+        Both paths appear in the wild — links in the site use both forms. Clients
+        should handle both. Response size differs slightly (different `<base>` tags)
+        but content is identical.
+      tags:
+        - Petition Detail
+      parameters:
+        - $ref: '#/components/parameters/PetitionYear'
+        - $ref: '#/components/parameters/PetitionMonth'
+        - $ref: '#/components/parameters/PetitionDay'
+        - $ref: '#/components/parameters/PetitionId'
+      responses:
+        '200':
+          description: Full HTML page with petition details
+          content:
+            text/html:
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /petitionen/{year}/{month}/{day}/Petition_{id}.mzanzahl.$$$.ssi.true.html:
+    get:
+      operationId: getPetitionSignatureCount
+      summary: Get current co-signature count (AJAX, returns plain number)
+      description: |
+        Returns the current co-signature count as a plain text number (e.g. "13").
+        Used by the detail page JS to update the count without full page reload.
+      tags:
+        - Petition Detail
+      parameters:
+        - $ref: '#/components/parameters/PetitionYear'
+        - $ref: '#/components/parameters/PetitionMonth'
+        - $ref: '#/components/parameters/PetitionDay'
+        - $ref: '#/components/parameters/PetitionId'
+      responses:
+        '200':
+          description: Plain text integer — the current co-signature count
+          content:
+            text/html:
+              schema:
+                type: string
+              example: '13'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /petitionen/{year}/{month}/{day}/Petition_{id}/forum.kommentare.table.$$$.page.{page}.html:
+    get:
+      operationId: getPetitionForumComments
+      summary: Get forum comments for a petition (paginated HTML fragment)
+      description: |
+        Returns an HTML fragment containing forum discussion threads for a petition.
+        Each thread shows: author, date/time, title (linked to thread detail),
+        last reply info, and reply count.
+      tags:
+        - Petition Forum
+      parameters:
+        - $ref: '#/components/parameters/PetitionYear'
+        - $ref: '#/components/parameters/PetitionMonth'
+        - $ref: '#/components/parameters/PetitionDay'
+        - $ref: '#/components/parameters/PetitionId'
+        - name: page
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+          description: Zero-based page number
+          example: 0
+        - $ref: '#/components/parameters/XRequestedWith'
+      responses:
+        '200':
+          description: HTML fragment containing forum discussion threads
+          content:
+            text/html:
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /petitionen/{year}/{month}/{day}/Petition_{id}/forum/Beitrag_{postId}.nc.html:
+    get:
+      operationId: getForumPost
+      summary: Get a specific forum post and its replies
+      description: Returns the full HTML page for a forum thread.
+      tags:
+        - Petition Forum
+      parameters:
+        - $ref: '#/components/parameters/PetitionYear'
+        - $ref: '#/components/parameters/PetitionMonth'
+        - $ref: '#/components/parameters/PetitionDay'
+        - $ref: '#/components/parameters/PetitionId'
+        - name: postId
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: Forum post/thread ID
+          example: 710878
+      responses:
+        '200':
+          description: Full HTML page with forum post and replies
+          content:
+            text/html:
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /petitionen/{year}/{month}/{day}/Petition_{id}/forum/Beitrag_{postId}.nc.$$$.einsprung.{replyId}.html:
+    get:
+      operationId: getForumPostJumpToReply
+      summary: Get forum post with jump-to anchor for a specific reply
+      description: |
+        Same as the basic forum post page, but includes a scroll anchor to jump to a
+        specific reply (einsprung). Used in "last reply" links from the forum thread listing.
+
+        The `beitrag.{replyId}` variant also works and produces identical content:
+        `.../Beitrag_{postId}.nc.$$$.beitrag.{replyId}.html`
+      tags:
+        - Petition Forum
+      parameters:
+        - $ref: '#/components/parameters/PetitionYear'
+        - $ref: '#/components/parameters/PetitionMonth'
+        - $ref: '#/components/parameters/PetitionDay'
+        - $ref: '#/components/parameters/PetitionId'
+        - name: postId
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: Forum post/thread ID
+          example: 710878
+        - name: replyId
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: Reply ID to scroll to
+          example: 712911
+      responses:
+        '200':
+          description: Full HTML page with forum post, scrolled to the specified reply
+          content:
+            text/html:
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /epet/petition/pdfdownload:
+    get:
+      operationId: downloadPetitionPdf
+      summary: Download petition as PDF
+      description: |
+        Returns the petition text as a downloadable PDF document.
+
+        **Error behavior (fuzzing confirmed):** Invalid, nonexistent, zero, negative, or
+        non-numeric petition IDs all return **200 OK with an empty body** (0 bytes,
+        no Content-Type header). Clients must check `Content-Length` or response body size.
+      tags:
+        - Petition Detail
+      parameters:
+        - name: petition
+          in: query
+          required: true
+          schema:
+            type: integer
+          description: Petition ID number
+          example: 188085
+      responses:
+        '200':
+          description: |
+            PDF document of the petition. **Caution:** also returns 200 with empty body
+            for invalid IDs — check Content-Type or body size.
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+
+  /content/petitionen/{year}/{month}/{day}/Petition_{id}.mitzeichnungsstatistik.bild.png:
+    get:
+      operationId: getPetitionSignatureChart
+      summary: Get co-signature progress chart image
+      description: Returns a PNG image showing the co-signature count over time.
+      tags:
+        - Petition Detail
+      parameters:
+        - $ref: '#/components/parameters/PetitionYear'
+        - $ref: '#/components/parameters/PetitionMonth'
+        - $ref: '#/components/parameters/PetitionDay'
+        - $ref: '#/components/parameters/PetitionId'
+      responses:
+        '200':
+          description: PNG image of the co-signature progress chart
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /content/petitionen/{year}/{month}/{day}/Petition_{id}.rss.$$$.rss.{frequency}.xml:
+    get:
+      operationId: getPetitionRssFeed
+      summary: Get RSS feed for petition status updates
+      description: |
+        Returns an RSS 2.0 feed with petition status updates. Each item contains:
+        title, link to petition, and description with: Titel, Datum Erstveröffentlichung,
+        Aktueller Mitzeichnungsstand (current signature count), Petitionsstatus.
+      tags:
+        - Petition Detail
+      parameters:
+        - $ref: '#/components/parameters/PetitionYear'
+        - $ref: '#/components/parameters/PetitionMonth'
+        - $ref: '#/components/parameters/PetitionDay'
+        - $ref: '#/components/parameters/PetitionId'
+        - name: frequency
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [daily, weekly]
+          description: Update frequency of the RSS feed
+          example: daily
+      responses:
+        '200':
+          description: RSS 2.0 XML feed
+          content:
+            application/rss+xml:
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /petitionen/{year}/{month}/{day}/Petition_{id}.listpagetracker.html:
+    get:
+      operationId: trackPetitionPageView
+      summary: Track a petition page view (analytics)
+      description: |
+        Analytics/tracking endpoint called when a petition detail page is loaded.
+        Returns an empty 200 response.
+      tags:
+        - Analytics
+      parameters:
+        - $ref: '#/components/parameters/PetitionYear'
+        - $ref: '#/components/parameters/PetitionMonth'
+        - $ref: '#/components/parameters/PetitionDay'
+        - $ref: '#/components/parameters/PetitionId'
+        - name: pagename
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Page type identifier
+          example: petition
+        - name: rinfoname
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Human-readable page name (URL-encoded)
+          example: Petition%20115574
+        - name: rinfo
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Referrer path
+          example: /petitionen/_2020/_09/_03/Petition_115574.nc.html
+        - $ref: '#/components/parameters/XRequestedWith'
+      responses:
+        '200':
+          description: Empty response (tracking pixel)
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /epet/petuebersicht/mz.nc.html:
+    get:
+      operationId: getPetitionOverviewPage
+      summary: Petition overview - Mitzeichnung (status=2, full HTML)
+      description: |
+        Main entry point for petitions open for co-signing. Contains:
+        - Status filter tabs (Mitzeichnung / Prüfung / Abgeschlossen with counts)
+        - Sort dropdown
+        - Search form
+        - JavaScript that loads petition cards/table via AJAX
+
+        Also useful for establishing a session (sets cookies).
+      tags:
+        - Pages
+      responses:
+        '200':
+          description: Full HTML petition overview page
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /epet/petuebersicht.nc.pruefung.html:
+    get:
+      operationId: getPetitionOverviewPruefung
+      summary: Petition overview - in Prüfung (status=3, full HTML)
+      description: |
+        Overview page for petitions currently under review (Petitionen in der Prüfung).
+        Same layout as the Mitzeichnung overview but filtered to status 3.
+      tags:
+        - Pages
+      responses:
+        '200':
+          description: Full HTML petition overview page (in review)
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /epet/petuebersicht.nc.abgeschlossen.html:
+    get:
+      operationId: getPetitionOverviewAbgeschlossen
+      summary: Petition overview - completed (status=4, full HTML)
+      description: |
+        Overview page for completed petitions (Abgeschlossene Petitionen).
+        Same layout but includes additional sort options: Abschlussdatum, Votum.
+      tags:
+        - Pages
+      responses:
+        '200':
+          description: Full HTML petition overview page (completed)
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /epet/startseite.nc.html:
+    get:
+      operationId: getHomepage
+      summary: Homepage (full HTML)
+      description: Main landing page of the ePetitions platform.
+      tags:
+        - Pages
+      responses:
+        '200':
+          description: Full HTML homepage
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /epet/kontakt.nc.html:
+    get:
+      operationId: getContactPage
+      summary: Contact page (full HTML)
+      tags:
+        - Pages
+      responses:
+        '200':
+          description: Full HTML contact page
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /epet/service.nc.html:
+    get:
+      operationId: getServiceIndex
+      summary: Service & information index page (full HTML)
+      description: Index page linking to all service rubrics (FAQ, guidelines, etc.).
+      tags:
+        - Pages
+      responses:
+        '200':
+          description: Full HTML service index page
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /epet/service.nc.$$$.rubrik.{rubrikId}.html:
+    get:
+      operationId: getServiceRubrik
+      summary: Service & information topic page (full HTML)
+      description: |
+        Static content page for a specific service/information topic.
+      tags:
+        - Pages
+      parameters:
+        - name: rubrikId
+          in: path
+          required: true
+          schema:
+            type: string
+            enum:
+              - FAQ
+              - oeffentlichePetition
+              - richtlinie
+              - datenschutz
+              - impressum
+              - nutzungsbedingungen
+              - barrierefreiheit
+              - forenregeln
+              - kontakt
+              - feedback
+              - anmeldung
+              - Arbeitsweisen
+              - Verfahrensschritte
+              - rechtlicheGrundlagen
+              - gemeinsamePetition
+              - sammelpetitionen
+              - aktuellemitteilung
+              - sistartseite
+              - DernPa
+          description: |
+            Service rubric identifier. Known values (case-sensitive):
+            - `FAQ` - Frequently asked questions
+            - `oeffentlichePetition` - About public petitions, co-signing, and quorum
+            - `richtlinie` - Guidelines for public petitions
+            - `datenschutz` - Privacy policy
+            - `impressum` - Legal notice / imprint
+            - `nutzungsbedingungen` - Terms of use
+            - `barrierefreiheit` - Accessibility
+            - `forenregeln` - Forum rules
+            - `Arbeitsweisen` - Working methods
+            - `Verfahrensschritte` - Process steps
+            - `rechtlicheGrundlagen` - Legal basis
+            - `gemeinsamePetition` - Joint petitions
+            - `sammelpetitionen` - Collected petitions
+      responses:
+        '200':
+          description: Full HTML service content page
+          content:
+            text/html:
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /epet/nocookie.html:
+    get:
+      operationId: getNoCookiePage
+      summary: Cookie-check failure page
+      description: |
+        Displayed when the server's cookie check fails. The flow is:
+        1. First request without cookies → 302 to `/epet/rediraftercookiecheck.html?url=...`
+        2. That page sets cookies and redirects back to the original URL
+        3. If cookies still aren't present → 302 to `/epet/nocookie.html`
+
+        Clients encountering this page should ensure they accept and resend cookies.
+      tags:
+        - Pages
+      responses:
+        '200':
+          description: |
+            HTML page explaining that cookies must be enabled.
+            Uses a legacy XHTML layout (different from the main site template).
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /epet/rediraftercookiecheck.html:
+    get:
+      operationId: getCookieCheck
+      summary: Cookie check redirect (internal)
+      description: |
+        Intermediate redirect page in the cookie-check flow. Sets `JSESSIONID`,
+        `renderid`, and `SERVERID` cookies, then redirects back to the original URL.
+        If the client doesn't send cookies on the redirect, it ends up at `/epet/nocookie.html`.
+      tags:
+        - Pages
+      parameters:
+        - name: url
+          in: query
+          required: true
+          schema:
+            type: string
+          description: Original URL to redirect back to after cookie check
+          example: /epet/petuebersicht/mz.nc.html
+      responses:
+        '200':
+          description: |
+            Full HTML page if cookies are already established (no redirect needed).
+          content:
+            text/html:
+              schema:
+                type: string
+        '302':
+          description: |
+            Redirects to the original `url` parameter if cookies are accepted,
+            or to `/epet/nocookie.html` if not.
+
+  /epet/index.jsUpdateUSetting.$$$.petstatus.{petstatus}.json:
+    get:
+      operationId: getUserSettings
+      summary: Get user display settings (JSON)
+      description: |
+        Returns user preferences for the petition overview as JSON.
+
+        **Fuzzing confirmed:**
+        - Does **not require cookies/session** — returns defaults without them
+        - Accepts **any integer** for petstatus (not just 2/3/4) — always returns valid JSON
+        - Response `Content-Type` is `text/html; charset=iso-8859-1` (incorrect — body is JSON)
+        - Response includes `forumBez` field (undocumented, always empty string)
+      tags:
+        - Settings
+      parameters:
+        - name: petstatus
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: |
+            Petition status filter. Canonical values:
+            - `2` = Petitionen in der Mitzeichnungsfrist (open for co-signing)
+            - `3` = Petitionen in der Prüfung (under review)
+            - `4` = Abgeschlossene Petitionen (completed)
+
+            Other values are accepted but return defaults.
+      responses:
+        '200':
+          description: |
+            JSON with user display preferences.
+            **Warning:** Content-Type header is `text/html` but body is JSON.
+          content:
+            text/html:
+              schema:
+                type: object
+                description: |
+                  Despite the `text/html` Content-Type header, the body is valid JSON.
+                properties:
+                  petUebersichtView:
+                    type: string
+                    enum: [cards, table]
+                    description: Preferred view mode
+                  petUebersichtSort:
+                    type: string
+                    description: Preferred sort field (empty string if default)
+                  forumBez:
+                    type: string
+                    description: Undocumented field, always empty string in testing
+                additionalProperties: true
+
+components:
+  parameters:
+    DotParams:
+      name: params
+      in: path
+      required: true
+      description: |
+        Dot-separated `key.value` parameter string. See `DotSeparatedParams` schema for details.
+      schema:
+        $ref: '#/components/schemas/DotSeparatedParams'
+
+    XRequestedWith:
+      name: X-Requested-With
+      in: header
+      required: false
+      schema:
+        type: string
+        default: XMLHttpRequest
+      description: |
+        Historically sent by the browser's jQuery AJAX. **Fuzzing confirmed: not required.**
+        Identical results with or without this header.
+
+    AcceptHtml:
+      name: Accept
+      in: header
+      required: false
+      schema:
+        type: string
+        default: 'text/html, */*; q=0.01'
+      description: |
+        Accept header. **Fuzzing confirmed: has no effect** — server always returns
+        `text/html; charset=utf-8` regardless of Accept value.
+
+    PetitionYear:
+      name: year
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^_\d{4}$'
+      description: Year prefixed with underscore (e.g. `_2025`)
+      example: _2025
+
+    PetitionMonth:
+      name: month
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^_\d{2}$'
+      description: Month prefixed with underscore (e.g. `_10`)
+      example: _10
+
+    PetitionDay:
+      name: day
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^_\d{2}$'
+      description: Day prefixed with underscore (e.g. `_09`)
+      example: _09
+
+    PetitionId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+      description: Petition ID number
+      example: 188085
+
+  responses:
+    HtmlFragment:
+      description: |
+        HTML fragment. On success, contains petition cards/table rows and pagination.
+        On invalid params, may return a 200 with an error HTML page containing
+        "Die angefragte URL ist ungültig" (~709 bytes). On out-of-range page,
+        returns whitespace-only body (~20 bytes).
+      content:
+        text/html:
+          schema:
+            type: string
+
+    BadRequest:
+      description: |
+        400 Bad Request. Returned by the reverse proxy when the URL contains
+        raw (non-percent-encoded) UTF-8 bytes.
+      content:
+        text/html:
+          schema:
+            type: string
+          example: |
+            <html><body><h1>400 Bad request</h1>
+            Your browser sent an invalid request.
+            </body></html>
+
+    NotFound:
+      description: |
+        404 Not Found. Returned when percent-encoded slashes (%2F) appear in path
+        parameters, or for truly invalid URL structures.
+      content:
+        text/html:
+          schema:
+            type: string
+
+    ServerError:
+      description: |
+        500 Internal Server Error. Returned for nonexistent petitions or invalid
+        date paths. Body is a full HTML error page (~105KB).
+      content:
+        text/html:
+          schema:
+            type: string
+
+  schemas:
+    DotSeparatedParams:
+      type: string
+      description: |
+        Parameters are encoded as dot-separated `key.value` pairs within the URL path.
+
+        **Example:** `ssi.true.sort.mz_d.status.2.page.0.batchsize.12`
+
+        ## Parsing rules (fuzzing confirmed)
+
+        - Parameters are split by `.` into alternating key/value tokens
+        - **Key order does not matter**
+        - **Duplicate keys:** last occurrence wins
+        - **Unknown keys** (e.g. `foo.bar`): cause error page (200 + "ungültige URL")
+        - **Dangling key** (odd token count): the last key gets no value, uses default
+        - **Empty value** (e.g. `page..`): treated as default (0)
+        - **Leading zeros:** accepted, parsed as integer (`01` = `1`)
+        - **Non-numeric values** for integer params: cause error page
+        - **Negative values:** cause error page
+
+        ## Available parameters
+
+        | Parameter   | Type    | Required | Default | Description |
+        |-------------|---------|----------|---------|-------------|
+        | `ssi`       | string  | No       | -       | No observable effect. Historically `ssi.true` for AJAX. |
+        | `status`    | integer | Yes*     | -       | Petition status (2/3/4). Omitting returns empty whitespace body. |
+        | `page`      | integer | No       | `0`     | Zero-based page number. Out-of-range returns whitespace body. |
+        | `batchsize` | integer | No       | `10`    | Results per page. **Strict whitelist: only 4, 8, 10, 12.** Others cause error. |
+        | `sort`      | string  | No       | -       | Sort field (see below) |
+        | `text`      | string  | No       | -       | Search keyword. Must be percent-encoded UTF-8. Dots split the value. |
+
+        *`status` must match the URL path (status.2 for `/mz.nc.content`, status.3 for
+        `/mz.nc.pruefung.content`, status.4 for `/mz.nc.abgeschlossen.content`).
+
+        ## Sort values
+
+        | Value       | Description | Available for status |
+        |-------------|-------------|----------------------|
+        | `mzfrist_d` | By co-signing deadline (Mitzeichnungsfrist) | 2 |
+        | `thema_d`   | By title alphabetically | 2, 3, 4 |
+        | `nr_d`      | By petition ID number | 2, 3, 4 |
+        | `mz_d`      | By number of co-signatures | 2, 3, 4 |
+        | `forum_d`   | By number of forum posts | 2, 3, 4 |
+        | `abg_d`     | By completion date (Abschlussdatum) | 4 |
+        | `votum_d`   | By decision/vote (Votum) | 4 |
+
+        ## Text encoding caveats
+
+        - **Dots** in search terms are impossible — they split the parameter
+        - **Slashes** (`%2F`) cause 404
+        - **Raw UTF-8** (non-percent-encoded) causes 400 from the reverse proxy
+        - **Spaces:** both `%20` and `+` work
+        - **Emoji/non-Latin:** accepted but return no results (whitespace body)
+      example: ssi.true.status.2.page.0.batchsize.12
+
+    PetitionCardFields:
+      type: object
+      description: Data fields extractable from a petition card HTML fragment.
+      properties:
+        category:
+          type: string
+          description: Topic/category label (e.g. "Gesellschaftsrecht")
+        title:
+          type: string
+          description: Petition title
+        detailUrl:
+          type: string
+          description: Relative URL to petition detail page
+        daysRemaining:
+          type: integer
+          description: Days remaining in co-signing period
+        signingPeriodStart:
+          type: integer
+          format: int64
+          description: Start of signing period (Unix timestamp in milliseconds)
+        signingPeriodEnd:
+          type: integer
+          format: int64
+          description: End of signing period (Unix timestamp in milliseconds)
+        signatureCount:
+          type: integer
+          description: Number of co-signatures (Mitzeichnungen)
+        forumPostCount:
+          type: integer
+          description: Number of forum posts (Forumbeiträge)
+        petitionId:
+          type: integer
+          description: Petition ID number
+
+    PetitionDetail:
+      type: object
+      description: Data fields extractable from a petition detail HTML page.
+      properties:
+        petitionId:
+          type: integer
+          description: Petition ID number (Id-Nr.)
+        category:
+          type: string
+          description: Topic/category label
+        title:
+          type: string
+          description: Petition title
+        petitionText:
+          type: string
+          description: Full text of the petition (Text der Petition)
+        reasoning:
+          type: string
+          description: Reasoning/justification (Begründung)
+        mainPetitioner:
+          type: string
+          description: Main petitioner name (Hauptpetent) - may be "--" if anonymous
+        status:
+          type: string
+          description: |
+            Current status text, e.g.:
+            - "in der Mitzeichnung" (open for co-signing)
+            - "in der Prüfung" (under review)
+            - "abgeschlossen" (completed)
+        creationDate:
+          type: string
+          description: Creation date in DD.MM.YYYY format (Erstellungsdatum)
+        signingDeadline:
+          type: string
+          description: Co-signing deadline in DD.MM.YYYY format (Mitzeichnungsfrist)
+        signatureCount:
+          type: integer
+          description: Current number of online co-signatures
+        quorumReached:
+          type: boolean
+          description: Whether the 30,000 signature quorum has been reached
+
+    ForumThread:
+      type: object
+      description: Data fields extractable from a forum comment HTML fragment.
+      properties:
+        threadId:
+          type: integer
+          description: Discussion thread ID
+        author:
+          type: string
+          description: Username of the thread starter
+        date:
+          type: string
+          description: Post date in DD.MM.YYYY format
+        time:
+          type: string
+          description: Post time in HH:MM format
+        title:
+          type: string
+          description: Thread title
+        threadUrl:
+          type: string
+          description: Relative URL to thread detail page
+        lastReplyAuthor:
+          type: string
+          description: Username of last reply author
+        lastReplyDate:
+          type: string
+          description: Date and time of last reply
+        replyCount:
+          type: integer
+          description: Number of replies in the thread
+
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: JSESSIONID
+      description: |
+        Java session ID cookie. Set automatically when visiting any page.
+
+        **Fuzzing confirmed:** NOT required for read-only listing/card/table endpoints.
+        Only required for advanced search (server-side filter state).
+
+        Additional cookies set by the server (not required for basic reads):
+        - `renderid`: Load balancer routing cookie
+        - `SERVERID`: Backend server affinity cookie
+
+security:
+  - sessionCookie: []
+
+tags:
+  - name: Petition Listing
+    description: Browse petitions with pagination, filtering, and sorting
+  - name: Petition Search
+    description: Search petitions by keyword and advanced filters
+  - name: Petition Detail
+    description: View individual petition details, download PDF, view statistics
+  - name: Petition Forum
+    description: Forum discussions on petitions
+  - name: Pages
+    description: Full HTML pages (entry points)
+  - name: Settings
+    description: User display preferences
+  - name: Analytics
+    description: Internal page view tracking
